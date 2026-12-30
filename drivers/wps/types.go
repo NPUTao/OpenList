@@ -2,7 +2,7 @@ package wps
 
 import (
 	"strconv"
-
+	"strings"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
 )
 
@@ -166,3 +166,68 @@ type Obj struct {
 	HasFile     bool // only FileInfo has file, otherwise the FileID is 0
 	CanDownload bool
 }
+// ---- 补丁：v3 团队组 / 知识库 doclib 解析 ----
+type v3Group struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+	Type string `json:"type"`
+}
+
+type v3GroupsResp struct {
+	Groups  []v3Group `json:"groups"`
+	HasNext bool      `json:"has_next"`
+}
+
+func wpsToI64(v interface{}) int64 {
+	switch n := v.(type) {
+	case float64:
+		return int64(n)
+	case int64:
+		return n
+	case string:
+		i, _ := strconv.ParseInt(strings.TrimSpace(n), 10, 64)
+		return i
+	}
+	return 0
+}
+
+func wpsToStr(v interface{}) string {
+	if s, ok := v.(string); ok {
+		return s
+	}
+	return ""
+}
+
+// 递归提取 group.id/name、group_id/name、drive_id/doclib_name
+func collectWpsGroups(node interface{}, acc map[int64]string) {
+	switch v := node.(type) {
+	case map[string]interface{}:
+		var id int64
+		var name string
+		if g, ok := v["group"].(map[string]interface{}); ok {
+			id = wpsToI64(g["id"])
+			name = wpsToStr(g["name"])
+		}
+		if id == 0 {
+			if x := wpsToI64(v["group_id"]); x > 0 {
+				id = x
+				name = wpsToStr(v["name"])
+			}
+		}
+		if d := wpsToI64(v["drive_id"]); d > 0 {
+			id = d
+			name = wpsToStr(v["doclib_name"])
+		}
+		if id > 0 && name != "" {
+			acc[id] = name
+		}
+		for _, x := range v {
+			collectWpsGroups(x, acc)
+		}
+	case []interface{}:
+		for _, x := range v {
+			collectWpsGroups(x, acc)
+		}
+	}
+}
+
