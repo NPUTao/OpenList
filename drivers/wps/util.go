@@ -155,7 +155,6 @@ func checkAPI(resp *resty.Response, result apiResult) error {
 }
 
 func (d *Wps) getGroups(ctx context.Context) ([]Group, error) {
-	// different APIs
 	switch d.Mode {
 	case "Personal":
 		var resp personalGroupsResp
@@ -171,7 +170,19 @@ func (d *Wps) getGroups(ctx context.Context) ([]Group, error) {
 			res = append(res, Group{GroupID: g.ID, Name: g.Name})
 		}
 		return res, nil
+
 	case "Business":
+		seen := map[int64]bool{}
+		out := make([]Group, 0, 32)
+		add := func(id int64, name, typ string) {
+			if id <= 0 || name == "" || seen[id] {
+				return
+			}
+			seen[id] = true
+			out = append(out, Group{GroupID: id, Name: name, Type: typ})
+		}
+
+		// 1) 个人私有组（原有）
 		var resp groupsResp
 		url := fmt.Sprintf("%s/3rd/plus/groups/v1/companies/%d/users/self/groups/private", ENDPOINT_BUSINESS, d.login.CompanyID)
 		r, err := d.request(ctx).SetResult(&resp).SetError(&resp).Get(url)
@@ -181,10 +192,42 @@ func (d *Wps) getGroups(ctx context.Context) ([]Group, error) {
 		if r != nil && r.IsError() {
 			return nil, fmt.Errorf("http error: %d", r.StatusCode())
 		}
-		return resp.Groups, nil
+		for _, g := range resp.Groups {
+			add(g.GroupID, g.Name, g.Type)
+		}
+
+		// 2) 企业全部团队组（补丁）
+		for offset := 0; offset < 5000; offset += 100 {
+			var gv v3GroupsResp
+			u := fmt.Sprintf("%s/3rd/drive/api/v3/groups?offset=%d&limit=100", ENDPOINT_BUSINESS, offset)
+			rr, e := d.request(ctx).SetResult(&gv).SetError(&gv).Get(u)
+			if e != nil || (rr != nil && rr.IsError()) {
+				break
+			}
+			for _, g := range gv.Groups {
+				add(g.ID, g.Name, g.Type)
+			}
+			if !gv.HasNext || len(gv.Groups) == 0 {
+				break
+			}
+		}
+
+		// 3) 知识库 wiki doclib（补丁）
+		var wiki interface{}
+		u2 := fmt.Sprintf("%s/wiki/api/v1/doclib/list?filter_status=success&page_size=100&roles=admin,normal,owner", ENDPOINT_BUSINESS)
+		if rr, e := d.request(ctx).SetResult(&wiki).Get(u2); e == nil && rr != nil && !rr.IsError() {
+			acc := map[int64]string{}
+			collectWpsGroups(wiki, acc)
+			for id, name := range acc {
+				add(id, name, "team")
+			}
+		}
+
+		return out, nil
 	}
 	return nil, fmt.Errorf("unsupported mode: %s", d.Mode)
 }
+
 
 func (d *Wps) getFiles(ctx context.Context, groupID, parentID int64) ([]FileInfo, error) {
 	var resp filesResp
